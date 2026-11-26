@@ -6,3 +6,10 @@
 smk-*.txt
 mazegaki_st*.txt
 *.zip
+build/
+bungo_st*.txt
+ja_JP.part_bungo.txt
+__pycache__/
+*.pyc
+.codebuddy/
+tools/hunspell_probe

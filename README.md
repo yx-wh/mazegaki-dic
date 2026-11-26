@@ -2,7 +2,26 @@
 Google日本語入力で使える漢直向けの交ぜ書き辞書を、GoldenDictで使えるHunspell辞書に変換します。<br/>
 mecab-ipadic-2.7.0-20070801 の \*.csv から作成しています。
 
-python3 ../hunspell_ja_JP/apply_iconv_to_dic.py ../hunspell_ja_JP/ja_JP.aff ja_JP.part.txt --plain --apply && python3 convert_with_conjugation.py && python3 sort_lines.py mazegaki_st.txt mazegaki_st_sorted.txt && python3 dedup_sorted.py mazegaki_st_sorted.txt mazegaki_st_sorted_dedup.txt && python3 merge_with_count.py ja_JP.part.txt mazegaki_st_sorted_dedup.txt ja_JP.dic && python3 ../hunspell_ja_JP/apply_iconv_to_dic.py ../hunspell_ja_JP/ja_JP.aff ja_JP.dic --apply && python3 add_homonym_flag.py ja_JP.dic --apply
+```bash
+# 0. part.txt の源形を ICONV に合わせる（冪等）
+python3 apply_iconv_to_dic.py ../hunspell_ja_JP/ja_JP.aff ja_JP.part.txt --plain --apply
+
+# 1. 文語データ（初回・更新時）
+python3 audit_v2.py
+python3 build_bungo_master.py
+python3 generate_bungo.py
+python3 apply_bungo_patch.py
+
+# 2. 現代語の交ぜ書き
+python3 convert_with_conjugation.py
+python3 sort_lines.py mazegaki_st.txt mazegaki_st_sorted.txt
+python3 dedup_sorted.py mazegaki_st_sorted.txt mazegaki_st_sorted_dedup.txt
+
+# 3. 結合と仕上げ
+python3 merge_with_count.py ja_JP.part_bungo.txt mazegaki_st_sorted_dedup.txt ja_JP.dic
+python3 apply_iconv_to_dic.py ../hunspell_ja_JP/ja_JP.aff ja_JP.dic --apply
+python3 add_homonym_flag.py ja_JP.dic --apply
+```
 
 ## ファイルの説明
 
@@ -81,15 +100,56 @@ python3 merge_with_count.py A B C<br/>
 
 ファイルAとファイルBとをくっつけてファイルCを作ります。またファイルCの冒頭でファイルの行数を記入します。
 
-### apply_iconv_to_dic.py（hunspell_ja_JP 側）
+## 文語（古文）支持
+
+首期覆盖文語形容詞与上二段・下二段动词，使用 `ja_JP.aff` 的 `WA/WC/WD/WE/WF`。
+`WA` 是ク/シク共用的形容詞旗标；`WC` 上二段、`WD` 下二段（非ア/ヤ行）、
+`WE` ア行下二段（`得` など漢字語幹）、`WF` ヤ行下二段（`越ゆ` など）。
+
+- head 用連用形，例如 `熱く/WA st:熱い`、`あつく/WA st:あつい`、`奇しく/WA st:奇し`。
+- `WA` 的 `[^し]く→し` 与 `しく→0` 让 `あつし`/`たのし` 继承 `st:`；`く→い`/`く→しい` 不做。
+- `st:` 指向现代新字新假名、且没有 `st:` 的普通词条；交ぜ書き morph 词条不做最终目标。
+- 同 head 不等于同词（例如 `熱く` 可能是動詞 `ほめく`），一律追加同 head 行，由 `Zz` 防丢词。
+- 首期不做文语交ぜ書き；历史假名显式建行，不用多字符 ICONV。
+
+### audit_v2.py
+
+审计 `part.txt` 中的 `V2/v2`，输出 `build/v2_audit.tsv`。`V2/v2` 并不都是二段标记，
+与现代化旗标混用的条目不自动迁移，只进入人工复核队列。
+
+### build_bungo_master.py
+
+从旺文社古語辞典 MDX 的見出し・品詞・活用表，加上 `part.txt` 中已有的 `XA/xA`
+条目，生成 `bungo_master.csv`。`WE` 只用于汉字语干的ア行下二段（如 `得`），
+`寝` 这类没有假名语尾、又需要全词剥离的条目会进入 `build/bungo_review.tsv`。
+
+### generate_bungo.py / apply_bungo_patch.py
+
+`generate_bungo.py` 把 master 转成 `bungo_st.txt`；`apply_bungo_patch.py`
+把 `bungo_st.txt` 追加到 `ja_JP.part.txt`，输出 `ja_JP.part_bungo.txt`。
+只跳过完全相同的行，不按 head 合并。
+
+### historical_kana.py
+
+旺文社的 kana 見出し（歴史的仮名遣い）を正規化し、文語形から現代辞書形候補
+（`熱し→熱い`、`受く→受ける`、`得→得る` など）を作る補助モジュール。
+一般の現代仮名→歴史仮名変換は行わない。
+
+### validate_st_targets.py / check_bungo_coverage.py
+
+- `validate_st_targets.py`：用 `mdict-utils` 遍历五部电子辞典，输出 `st:` 目标的覆盖矩阵。
+- `check_bungo_coverage.py`：用 `hunspell_probe` 比较 baseline 与 candidate，
+  `only_baseline` 不为 0 时不应退场旧 `XA…Xx`。
+
+### apply_iconv_to_dic.py
 
 `ja_JP.aff` の `ICONV`（旧字体・繁体→新字体）に合わせて、`.dic` と
 `ja_JP.part.txt` の見出しを折り畳みます。ICONV は**入力**側で効くため、旧字体の
 ままの行は引けなくなります（`spell()` では気付けません）。
 
 ```bash
-python3 ../hunspell_ja_JP/apply_iconv_to_dic.py ../hunspell_ja_JP/ja_JP.aff ja_JP.part.txt --plain --apply
-python3 ../hunspell_ja_JP/apply_iconv_to_dic.py ../hunspell_ja_JP/ja_JP.aff ja_JP.dic --apply
+python3 apply_iconv_to_dic.py ../hunspell_ja_JP/ja_JP.aff ja_JP.part.txt --plain --apply
+python3 apply_iconv_to_dic.py ../hunspell_ja_JP/ja_JP.aff ja_JP.dic --apply
 ```
 
 冪等なので、`ICONV` を変えたときだけでなく毎回実行して構いません。生成後の
