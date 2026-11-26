@@ -6,6 +6,7 @@
     - 旺文社古語辞典 MDX 的見出し・品詞・活用表（歴史的仮名遣い）
     - ja_JP.part.txt 中已有的 XA/xA 形容詞条目（补充/校验）
     - build/v2_audit.tsv 中仅 V2/v2 的条目（未被 master 覆盖时进人工复核）
+    - build/v2_dictionary.tsv 中七部辞典判定为 auto=1 的条目
 
 旺文社は一つの見出しに複数の活用表を持つことがある（例: おそる は
 ラ四・ラ上二・ラ下二）。ここでは <pos> ではなく各 popup 表の表頭を
@@ -13,8 +14,8 @@
 
 首期只输出:
     WA  文語形容詞（ク/シク共用）
-    WC  文語上二段（ヤ行 い、ワ行 ゐ）
-    WD  文語下二段（ヤ行 え、ワ行 ゑ を含む。ア行は WE）
+    WC  文語上二段（ヤ行 い、ワ行 ゐ、ハ行 ひ）
+    WD  文語下二段（ヤ行 え、ワ行 ゑ、ハ行 へ。ア行は WE）
     WE  文語ア行下二段（漢字語幹、得 など）
     W0  零 okurigana 漢字語幹（消/寝/隠寝/来経/言出 など、規則なし）
 
@@ -23,7 +24,8 @@
         --part ja_JP.part.txt \
         --mdict '/home/yx/GoldenDict/日本語/旺文社古語辞典 第十一版/旺文社古語辞典 第十一版.mdx' \
         --out bungo_master.csv \
-        --review build/bungo_review.tsv
+        --review build/bungo_review.tsv \
+        --v2-dictionary build/v2_dictionary.tsv
 """
 
 from __future__ import annotations
@@ -430,6 +432,157 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
     return rows
 
 
+V2_ROW_RE = re.compile(r":([^/;]+)/(上二|下二)(?:;|$)")
+
+
+def load_v2_auto(path: Path, normal: set[str], morph: dict[str, list[str]],
+                 existing_heads: set[str]) -> tuple[list[dict[str, str]], Counter[str]]:
+    """把 lookup_v2.py 的 auto=1 条目转成 master 行。
+
+    输入 head 是 V2 終止形，master 需要的是連用形。只有「末字可推、
+    行唯一、未与现有 head 冲突」的条目才会生成；零 okurigana（出来得、
+    有り得、纏き寝 など）和其他异常留给人工 review。
+    """
+    if not path.exists():
+        return [], Counter({"missing": 1})
+
+    out: list[dict[str, str]] = []
+    skipped: Counter[str] = Counter()
+    with path.open(encoding="utf-8", newline="") as fh:
+        for item in csv.DictReader(fh, delimiter="\t"):
+            if (item.get("auto") or "").strip() != "1":
+                continue
+            head = (item.get("head") or "").strip()
+            flags = (item.get("candidate") or "").strip()
+            if flags not in ("WC", "WD"):
+                skipped["candidate"] += 1
+                continue
+            if not head or not hk.ends_with_kana(head):
+                skipped["zero-okurigana"] += 1
+                continue
+
+            row = (item.get("row") or "").strip()
+            if not row:
+                rows_found = {
+                    m.group(1)
+                    for m in V2_ROW_RE.finditer(item.get("pos_hits") or "")
+                    if m.group(1) != "?"
+                }
+                if len(rows_found) != 1:
+                    skipped["row"] += 1
+                    continue
+                row = next(iter(rows_found))
+
+            # V2 的 part.txt 用現代仮名で ハ行終止 -う を書くが、文語の
+            # 連用形は -ひ/-へ。現代仮名の -い/-え のままではヤ行の
+            # WC/WD 規則（い→ゆる、え→ゆる）と衝突するため、ここで
+            # 歴史仮名の終止 -ふ に戻してから WC/WD を適用する。
+            source_head = head
+            historical = False
+            if row == "ハ" and head.endswith("う"):
+                head = head[:-1] + "ふ"
+                historical = True
+
+            conj = "上二" if flags == "WC" else "下二"
+            last = head[-1]
+            if flags == "WC":
+                last_renyou = "ゐ" if row == "ワ" and last == "う" else _TO_I.get(last, "")
+            else:
+                last_renyou = "ゑ" if row == "ワ" and last == "う" else _TO_E.get(last, "")
+            if not last_renyou:
+                skipped["ending"] += 1
+                continue
+
+            renyou = head[:-1] + last_renyou
+            if norm_word(renyou) in existing_heads:
+                skipped["collision"] += 1
+                continue
+
+            modern = choose_modern_target(hk.modern_verb_candidates(head, conj),
+                                          normal, morph, head)
+            # ハ行の辞書見出しは現代仮名の -う（あざう）で、文語形は
+            # 歴史仮名の -ふ（あざふ）。head は歴史連用形、st: は辞書の
+            # 現代仮名見出しに合わせる。
+            lemma = source_head if historical else (modern or head)
+            out.append({
+                "head": renyou,
+                "reading": renyou if not re.search(r"[一-龯]", renyou) else "",
+                "lemma": lemma,
+                "pos": "動詞",
+                "conjugation": conj,
+                "st_targets": lemma,
+                "st_policy": "modern" if (historical or modern) else "classical",
+                "st_target_alt": "",
+                "flags": flags,
+                "source": f"v2_dictionary:{item.get('line', '')}",
+                "note": f"V2 auto; {item.get('classes', '')}; sources={item.get('sources', '')}"
+                        + ("; historical-kana" if historical else ""),
+            })
+            existing_heads.add(norm_word(renyou))
+    return out, skipped
+
+
+def modernize_h_row_st(rows: list[dict[str, str]]) -> int:
+    """ハ行文語行の st: を辞書見出しの現代仮名形へ揃える。
+
+    文語の連用形は ``あざへ``（歴史仮名）、辞書の見出しは ``あざう``
+    （現代仮名）。旺文社から既に作られている行が ``st:あざふ`` のまま
+    残ることがあるので、同じ語の st を ``あざう`` に直す。
+    既に現代語の辞書形（``あたえる`` など）が入っている行は触らない。
+    """
+    updated = 0
+    for row in rows:
+        if row.get("flags") not in ("WC", "WD"):
+            continue
+        head = row.get("head", "")
+        if not head.endswith(("ひ", "へ")):
+            continue
+        current = row.get("st_targets", "")
+        if not current.endswith("ふ"):
+            continue
+        target = head[:-1] + "う"
+        if current != target:
+            updated += 1
+        row["lemma"] = target
+        row["st_targets"] = target
+        row["st_policy"] = "modern"
+        row["st_target_alt"] = ""
+    return updated
+
+
+def apply_st_map(rows: list[dict[str, str]], path: Path) -> int:
+    """把 st: 目标按 modernize_st.py 的现代假名映射表归一。"""
+    if not path.exists():
+        return 0
+
+    mapping: dict[str, str] = {}
+    with path.open(encoding="utf-8", newline="") as fh:
+        for item in csv.DictReader(fh, delimiter="\t"):
+            old = (item.get("old") or "").strip()
+            new = (item.get("new") or "").strip()
+            if old and new and old != new:
+                mapping[old] = new
+
+    updated = 0
+    for row in rows:
+        changed = False
+        for field in ("st_targets", "st_target_alt"):
+            value = (row.get(field) or "").strip()
+            if not value:
+                continue
+            parts = [part.strip() for part in re.split(r"[;；]", value) if part.strip()]
+            mapped = [mapping.get(part, part) for part in parts]
+            new_value = ";".join(dict.fromkeys(mapped))
+            if new_value != value:
+                row[field] = new_value
+                changed = True
+        if changed:
+            old_target = (row.get("lemma") or "").strip()
+            row["lemma"] = mapping.get(old_target, old_target)
+            updated += 1
+    return updated
+
+
 def augment_from_part(part_path: Path, rows: list[dict[str, str]],
                       normal: set[str], morph: dict[str, list[str]]) -> None:
     """补上 part.txt 中 XA/xA 的形容詞，防止 MDX 漏收。"""
@@ -479,13 +632,29 @@ def is_covered_v2(head: str, covered: set[str]) -> bool:
     override = V2_RENYOU_OVERRIDES.get(head)
     if override and norm_word(override) in covered:
         return True
-    return any(norm_word(c) in covered for c in renyou_candidates(head))
+    candidates = list(renyou_candidates(head))
+    # V2 的 part.txt 多用現代仮名，但旺文社の既存行はハ行を歴史仮名
+    # -ひ/-へ で持つ。両方を coverage 判定に含めないと、同じ語を
+    # auto 側でもう一度追加してしまう。
+    if head.endswith("う"):
+        base = head[:-1]
+        candidates.extend((base + "ひ", base + "へ", base + "ふ"))
+    return any(norm_word(c) in covered for c in candidates)
 
 
 def collect_review_from_v2(review_path: Path, review: list[dict[str, str]],
-                           covered: set[str]) -> None:
+                           covered: set[str], detail_path: Path | None = None) -> None:
     if not review_path.exists():
         return
+
+    details: dict[str, dict[str, str]] = {}
+    if detail_path and detail_path.exists():
+        with detail_path.open(encoding="utf-8", newline="") as fh:
+            for item in csv.DictReader(fh, delimiter="\t"):
+                head = (item.get("head") or "").strip()
+                if head:
+                    details[head] = item
+
     with review_path.open(encoding="utf-8") as fh:
         reader = csv.DictReader(fh, delimiter="\t")
         for row in reader:
@@ -494,10 +663,16 @@ def collect_review_from_v2(review_path: Path, review: list[dict[str, str]],
             head = row.get("head", "")
             if is_covered_v2(head, covered):
                 continue
+            detail = details.get(head, {})
             review.append({
                 "head": head,
                 "flags": row.get("flags", ""),
-                "reason": row.get("reason", "") or "V2 单独，需要人工判定上二/下二",
+                "candidate": detail.get("candidate", ""),
+                "row": detail.get("row", ""),
+                "classes": detail.get("classes", ""),
+                "pos_hits": detail.get("pos_hits", ""),
+                "reason": detail.get("reason", "") or row.get("reason", "")
+                          or "V2 单独，需要人工判定上二/下二",
                 "source": f"v2_audit line {row.get('line', '')}",
             })
 
@@ -520,7 +695,13 @@ def main() -> int:
     ap.add_argument("--mdict", default="/home/yx/GoldenDict/日本語/旺文社古語辞典 第十一版/旺文社古語辞典 第十一版.mdx")
     ap.add_argument("--out", default="bungo_master.csv")
     ap.add_argument("--review", default="build/bungo_review.tsv")
+    ap.add_argument("--review-baseline", default="build/v2_review_baseline.tsv",
+                    help="未被 MDX/手工行覆盖的 V2 基线，供 lookup_v2.py 读取")
     ap.add_argument("--v2-audit", default="build/v2_audit.tsv")
+    ap.add_argument("--v2-dictionary", default="build/v2_dictionary.tsv",
+                    help="lookup_v2.py 的七部辞典判定结果；auto=1 条目自动迁移")
+    ap.add_argument("--st-map", default="st_modern.tsv",
+                    help="modernize_st.py 生成的 st: 现代假名映射")
     args = ap.parse_args()
 
     part_path = Path(args.part)
@@ -534,9 +715,31 @@ def main() -> int:
         if key not in existing:
             rows.append(dict(row))
             existing.add(key)
+
+    # 这份覆盖集合不含 V2 auto，用来固定 lookup_v2.py 的输入规模；
+    # 否则 builder 先跑一遍后，review 缩小，lookup 会只看到剩余手工条目。
+    covered_before_auto = build_covered(rows)
+    existing_heads = {norm_word(r["head"]) for r in rows}
+    v2_rows, v2_skipped = load_v2_auto(Path(args.v2_dictionary), normal, morph,
+                                       existing_heads)
+    for row in v2_rows:
+        key = (row["head"], row["flags"])
+        if key in existing:
+            continue
+        rows.append(row)
+        existing.add(key)
+
+    st_updated = modernize_h_row_st(rows)
+    st_mapped = apply_st_map(rows, Path(args.st_map))
     covered = build_covered(rows)
-    collect_review_from_v2(Path(args.v2_audit), review, covered)
+    collect_review_from_v2(Path(args.v2_audit), review, covered,
+                           Path(args.v2_dictionary))
     review = dedupe_review(review)
+
+    baseline_review: list[dict[str, str]] = []
+    collect_review_from_v2(Path(args.v2_audit), baseline_review, covered_before_auto,
+                           Path(args.v2_dictionary))
+    baseline_review = dedupe_review(baseline_review)
 
     rows.sort(key=lambda r: (r["flags"], r["head"]))
     out = Path(args.out)
@@ -550,15 +753,30 @@ def main() -> int:
 
     rev = Path(args.review)
     rev.parent.mkdir(parents=True, exist_ok=True)
+    review_fields = ["head", "flags", "candidate", "row", "classes", "pos_hits",
+                     "reason", "source"]
     with rev.open("w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=["head", "flags", "reason", "source"],
+        writer = csv.DictWriter(fh, fieldnames=review_fields,
                                 delimiter="\t", lineterminator="\n")
         writer.writeheader()
         writer.writerows(review)
 
+    baseline = Path(args.review_baseline)
+    baseline.parent.mkdir(parents=True, exist_ok=True)
+    with baseline.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=review_fields,
+                                delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(baseline_review)
+
     counts = Counter(r["flags"] for r in rows)
     print(f"[info] master: {out} ({len(rows)} 行) {dict(sorted(counts.items()))}")
+    print(f"[info] v2 auto: {len(v2_rows)} 行"
+          + (f", skipped={dict(v2_skipped)}" if v2_skipped else ""))
+    print(f"[info] ハ行 st normalized: {st_updated} 行")
+    print(f"[info] st map applied: {st_mapped} 行")
     print(f"[info] review: {rev} ({len(review)} 行)")
+    print(f"[info] v2 baseline: {baseline} ({len(baseline_review)} 行)")
     return 0
 
 

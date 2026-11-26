@@ -105,6 +105,8 @@ python3 merge_with_count.py A B C<br/>
 首期覆盖文語形容詞与上二段・下二段动词，使用 `ja_JP.aff` 的 `WA/WC/WD/WE/W0`。
 `WA` 是ク/シク共用的形容詞旗标；`WC` 上二段（ヤ行 `い`、ワ行 `ゐ`）、
 `WD` 下二段（ヤ行 `え`、ワ行 `ゑ` を含む）、`WE` ア行下二段（`得` など漢字語幹）。
+ハ行上二・下二は連用形を歴史仮名の `-ひ` / `-へ` で建てるので、`WC` の
+`ひ→ふる/ふれ/ふ`、`WD` の `へ→ふる/ふれ/ふ` がそのまま使える。
 `W0` 是未定义标记（和 `Zz` 一样，绝不能在 aff 里定义），用于 `消`、`寝`、
 `隠寝`、`来経`、`言出` 这类汉字语干：六个活用形表面相同，不需要任何词尾规则，
 head 本身就是全部表面。不要写 `SFX W0 Y 0`；Hunspell 会因此停止加载后续 SFX。
@@ -126,6 +128,27 @@ head 本身就是全部表面。不要写 `SFX W0 Y 0`；Hunspell 会因此停�
 条目，生成 `bungo_master.csv`。`WE` 只用于汉字语干的ア行下二段（如 `得`），
 `寝` 这类没有假名语尾、又需要全词剥离的条目会进入 `build/bungo_review.tsv`。
 
+`--v2-dictionary build/v2_dictionary.tsv` 会把 `lookup_v2.py` 标为 `auto=1` 的
+V2 終止形转成 `WC`/`WD` 連用形行：按末字和唯一行推 `連用形`，ワ行用 `ゐ/ゑ`；
+ハ行 `-う` 先还原成歴史仮名終止 `-ふ`，再推 `-ひ` / `-へ`，继续使用
+`WC`/`WD`。并在现代辞書形存在时写 `st_policy=modern`，否则回退到文語終止形。零
+okurigana（`出来得`、`有り得`、`纏き寝`）和行冲突条目不会自动迁移，仍留在
+review。
+
+### modernize_st.py / st_modern.tsv
+
+`st:` 目标统一使用现代假名表记（`head` 仍是历史假名连用形）。`modernize_st.py`
+把历史假名的候选形拿去五部辞典里按见出词命中数比较，只有当现代假名候选
+命中更多时才写入 `st_modern.tsv`；`おくふかい` 这类现代词不会被误转。
+
+```bash
+python3 modernize_st.py
+python3 build_bungo_master.py --st-map st_modern.tsv
+```
+
+`build_bungo_master.py` 默认读取根目录的 `st_modern.tsv`，把
+`st_targets`/`st_target_alt` 按映射归一。
+
 ### generate_bungo.py / apply_bungo_patch.py
 
 `generate_bungo.py` 把 master 转成 `bungo_st.txt`；`apply_bungo_patch.py`
@@ -135,6 +158,9 @@ head 本身就是全部表面。不要写 `SFX W0 Y 0`；Hunspell 会因此停�
 `bungo_master.csv` 用 `st_policy` 决定 `st:` 的输出方式：
 
 - `st_targets`：canonical 目标（`both` 时放现代目标）。
+- `st_targets` 不管指向现代词还是文语词，都使用**现代假名表记**；`head` 可以是
+  历史假名连用形，但 `st:` 后面不要写 `あざふ` 这类历史假名。现代词典的
+  見出し通常按现代假名索引，`st:あざう` 比 `st:あざふ` 命中更多。
 - `st_policy=modern` / `classical`：输出一行 `head/flags st:目标`。
 - `st_policy=both`：输出两行同 head/flags 的行，分别 `st:` 现代目标和
   `st_target_alt` 里的古典目标；`st_target_alt` 为空时取 `st_targets` 的第二项。
@@ -161,7 +187,7 @@ head 本身就是全部表面。不要写 `SFX W0 Y 0`；Hunspell 会因此停�
 
 ### lookup_v2.py
 
-用七部电子辞典解析 `build/bungo_review.tsv` 里剩余的 V2/v2 条目：
+用七部电子辞典解析 `build/v2_review_baseline.tsv` 里固定的 V2/v2 基线：
 
 ```bash
 python3 lookup_v2.py
@@ -169,10 +195,11 @@ python3 lookup_v2.py
 
 - 词头同时尝试 `う / ふ` 历史假名变体；
 - 解析 `@@@LINK=`，把链接目标里的活用型也算进来；
-- 只有「活用型唯一、行也唯一」才标 `auto=1`（`WC`/`WD`）；
-- `四段`、`五段`、`上一`、`下一`、`上二+下二`、多行、无 POS 等一律
-  `auto=0`，只记录候选，不自动迁移；
-- 输出 `build/v2_dictionary.tsv`，供人工复核。
+- 只有「活用型唯一、行也唯一」且词头以假名结尾时才标 `auto=1`（`WC`/`WD`）；
+- `四段`、`五段`、`上一`、`下一`、`上二+下二`、多行、无 POS、零 okurigana
+  等一律 `auto=0`，只记录候选，不自动迁移；
+- 输出 `build/v2_dictionary.tsv`，供人工复核；`auto=1` 条目会由
+  `build_bungo_master.py --v2-dictionary` 自动转入 master。
 
 ### apply_iconv_to_dic.py
 

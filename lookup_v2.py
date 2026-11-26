@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """用七部电子辞典解析 V2/v2 审计的剩余条目。
 
-输入默认是 build/bungo_review.tsv（audit_v2.py 的 only_v2 结果）。
-脚本会：
+输入默认是 build/v2_review_baseline.tsv（builder 固定下来的 V2 基线；
+不存在时回退到 build/bungo_review.tsv）。脚本会：
 
 1. 用词头及其 う/ふ 历史假名变体查七部辞典；
 2. 解析 @@@LINK=，尽力读取链接目标中的活用型；
@@ -12,7 +12,7 @@
 
 用法:
     python3 lookup_v2.py
-    python3 lookup_v2.py --review build/bungo_review.tsv --out build/v2_dictionary.tsv
+    python3 lookup_v2.py --review build/v2_review_baseline.tsv --out build/v2_dictionary.tsv
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ from collections import Counter
 from pathlib import Path
 
 from mdict_utils.reader import MDX
+
+import historical_kana as hk
 
 DEFAULT_DICTS = [
     ("大辞泉", "/home/yx/GoldenDict/日本語/大辞泉202610/DAIJISEN.J.mdx"),
@@ -61,10 +63,24 @@ def variants(head: str) -> list[str]:
     return list(dict.fromkeys(x for x in out if x))
 
 
+BRACKET_RE = re.compile(r"〔([^〕]{1,40})〕")
+SIMPLE_PAREN_RE = re.compile(r"[（(]\s*(?:上二|下二|上一|下一|四段|五段)\s*[）)]")
+
+
 def pos_hits(text: str) -> list[tuple[str, str]]:
     if not text or text.startswith("@@@LINK="):
         return []
-    return [(row or "?", cls) for row, cls in POS_RE.findall(text)]
+    # 広辞苑の「他下二 あびせる（下一）」のように、本文の見出し活用型の
+    # 後ろに現代語の別活用を括弧書きすることがある。括弧内が活用型だけ
+    # なら、見出し自身の品詞ではないので落とす。
+    text = SIMPLE_PAREN_RE.sub("", text)
+    # 日国大などの本文は「〔他ヤ下二〕…ハ行下二段動詞「あたふ」から転じて」
+    # のように、見出しの活用型の後に語源説明で別の行・段を書く。全文を
+    # 走査すると、あたゆ が ヤ行下二 と ハ行下二 の両方に見えてしまう。
+    # まず〔…〕内の品詞注記だけを見て、無い場合だけ従来どおり全文を見る。
+    bracketed = BRACKET_RE.findall(text)
+    source = " ".join(bracketed) if bracketed else text
+    return [(row or "?", cls) for row, cls in POS_RE.findall(source)]
 
 
 def scan_dictionary(path: Path, queries: set[str]) -> dict[str, list[tuple[str, bool]]]:
@@ -117,12 +133,16 @@ def scan_dictionary(path: Path, queries: set[str]) -> dict[str, list[tuple[str, 
     return found
 
 
-def classify(hits: list[tuple[str, str, str]]) -> tuple[str, str, str]:
+def classify(head: str, hits: list[tuple[str, str, str]]) -> tuple[str, str, str]:
     """返回 (candidate, auto, reason)。"""
     if not hits:
         return "review", "0", "有词头但没有提取到活用型"
+    if not hk.ends_with_kana(head):
+        return "review", "0", "零 okurigana 漢字語幹，無法自動補連用形"
     classes = {cls for _, _, cls in hits}
     rows = {row for _, row, _ in hits if row != "?"}
+    if "ア" in rows:
+        return "review", "0", "ア行下二，需人工判定 WE/其他处理"
     if "四段" in classes or "五段" in classes or "上一" in classes or "下一" in classes:
         return "review", "0", "非二段活用候选: " + ",".join(sorted(classes))
     if classes - {"上二", "下二"}:
@@ -137,13 +157,17 @@ def classify(hits: list[tuple[str, str, str]]) -> tuple[str, str, str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="七部辞典解析 V2 audit 剩余条目")
-    ap.add_argument("--review", default="build/bungo_review.tsv")
+    ap.add_argument("--review", default="build/v2_review_baseline.tsv",
+                    help="builder 生成的固定 V2 基线；缺省时回退到 bungo_review.tsv")
     ap.add_argument("--out", default="build/v2_dictionary.tsv")
     ap.add_argument("--dict", action="append", default=[], help="name=path 形式（複数可）")
     args = ap.parse_args()
 
+    review_path = Path(args.review)
+    if not review_path.exists():
+        review_path = Path("build/bungo_review.tsv")
     review: list[dict[str, str]] = []
-    for r in csv.DictReader(Path(args.review).open(encoding="utf-8"), delimiter="\t"):
+    for r in csv.DictReader(review_path.open(encoding="utf-8"), delimiter="\t"):
         m = re.search(r"line\s+(\d+)", r.get("source", ""))
         r["line"] = r.get("line") or (m.group(1) if m else "")
         review.append(r)
@@ -181,17 +205,19 @@ def main() -> int:
         # 链接目标是现代对应形时，不能当作同词的第二种活用；
         # 只有直接词条没有 POS 时才回退到 link 目标。
         hits = direct or linked
-        candidate, auto, reason = classify(hits)
+        candidate, auto, reason = classify(r["head"], hits)
         if not sources:
             candidate, auto, reason = "no_data", "0", "七部辞典无词头"
         stats[candidate] += 1
         stats["auto" if auto == "1" else "manual"] += 1
+        chosen_rows = sorted({row for _, row, _ in hits if row != "?"})
         out_rows.append({
             "head": r["head"],
             "flags": r["flags"],
             "line": r["line"],
             "candidate": candidate,
             "auto": auto,
+            "row": chosen_rows[0] if len(chosen_rows) == 1 else "",
             "classes": ",".join(f"{k}={v}" for k, v in Counter(cls for _, _, cls in hits).items()),
             "pos_hits": ";".join(
                 f"{n}{'(link)' if is_link else ''}:{row}/{cls}"
@@ -209,7 +235,7 @@ def main() -> int:
     with out.open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(
             fh,
-            fieldnames=["head", "flags", "line", "candidate", "auto",
+            fieldnames=["head", "flags", "line", "candidate", "auto", "row",
                         "classes", "pos_hits", "sources", "reason"],
             delimiter="\t",
         )
