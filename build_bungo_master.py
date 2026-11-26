@@ -60,6 +60,34 @@ CLASSICAL_ONLY_ZERO = {"言出"}
 # 現代語形が自動候補に出ないが、実在する零 okurigana 語幹の補完。
 MANUAL_MODERN_ZERO = {"消": "消える"}
 
+# 文語形から規則的に現代形を作れない語の補完（kana terminal -> modern）。
+MANUAL_MODERN_BY_KANA: dict[str, str] = {}
+
+# 文語形の辞書形が規則的な modern_*_candidates に出ない語。
+# st: は「意味的な現代語」ではなく、辞典の見出しに合わせる。
+# あがまえる は日国大の他ハ下一で、〓あがまふ〔他ハ下二〕。
+MANUAL_BOTH_BY_KANA = {"あがまふ": ("あがまう", "あがまえる")}
+
+# table-less / V2 監査で個別に確定した行。
+MANUAL_ROWS = [
+    {
+        "head": "あきさび",
+        "reading": "あきさび",
+        "lemma": "あきさぶ",
+        "pos": "動詞",
+        "conjugation": "上二",
+        "st_targets": "あきさぶ",
+        "st_policy": "classical",
+        "st_target_alt": "",
+        "flags": "WC",
+        "source": "v2_audit:2661",
+        "note": "あきさぶ バ行上二段; 大辞泉/大辞林/広辞苑",
+    },
+]
+
+# V2 終止形 -> 実際の連用形（規則的な _TO_I/_TO_E で届かないもの）。
+V2_RENYOU_OVERRIDES = {"あがまう": "あがまへ", "あきさぶ": "あきさび"}
+
 # 終止形末字 -> 上二段/下二段の連用形末字（V2 の review 去重用）
 _TO_I = dict(zip("うくぐすずつづぬふぶむゆる", "いきぎしじちぢにひびみいり"))
 _TO_E = dict(zip("うくぐすずつづぬふぶむゆる", "えけげせぜてでねへべめえれ"))
@@ -108,6 +136,13 @@ def choose_target(candidates: Iterable[str], normal: set[str],
         if got:
             return got
     return None
+
+
+def choose_modern_target(candidates: Iterable[str], normal: set[str],
+                         morph: dict[str, list[str]], terminal: str) -> str | None:
+    """候補が文語 terminal 自身に落ちた場合は「現代形なし」として扱う。"""
+    got = choose_target(candidates, normal, morph)
+    return got if got and got != terminal else None
 
 
 def extract_headwords(html: str) -> tuple[str, str]:
@@ -257,6 +292,19 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
             continue
         tables = extract_tables(html)
         if not tables:
+            # 旺文社が活用表を省略している規則動詞は、POS の行から連用形を推す。
+            # 例外（カ変/サ変/ナ変/ラ変）はここに来ない前提で、上二段だけ扱う。
+            m = re.search(r"([アカサタナハマヤラワガザダバ])上二", " ".join(pos_texts))
+            if m:
+                row = m.group(1)
+                renyou_cell = "ゐ" if row == "ワ" else _TO_I.get(kana_term[-1], "")
+                if renyou_cell:
+                    renyou = make_renyou(kana_term, renyou_cell)
+                    add(renyou, renyou, kana_term, "動詞", "上二",
+                        "WC", f"旺文社:{kana_term}",
+                        f"表なし; pos={','.join(pos_texts)}; table-less fallback",
+                        st_policy="classical")
+                    continue
             review_add(kanji_term or kana_term, "",
                        f"活用表が取れない (pos={','.join(pos_texts)})",
                        f"旺文社:{kana_term}")
@@ -275,15 +323,21 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
             if pos_class == "形容詞":
                 conj = row
                 flags = "WA"
-                mod_k = choose_target(hk.modern_adjective_candidates(kanji_term, conj), normal, morph)
-                mod_j = choose_target(hk.modern_adjective_candidates(kana_term, conj), normal, morph)
+                mod_k = choose_modern_target(hk.modern_adjective_candidates(kanji_term, conj),
+                                             normal, morph, kanji_term)
+                mod_j = choose_modern_target(hk.modern_adjective_candidates(kana_term, conj),
+                                             normal, morph, kana_term)
+                manual = MANUAL_MODERN_BY_KANA.get(kana_term)
+                if manual and manual in normal:
+                    mod_j = manual
                 lemma_k = mod_k or mod_j or kanji_term or kana_term
                 lemma_j = mod_j or mod_k or kana_term or kanji_term
+                policy = "modern" if (mod_k or mod_j) else "classical"
                 if kanji_renyou:
                     add(kanji_renyou, kana_renyou, lemma_k, "形容詞", conj,
-                        flags, f"旺文社:{kana_term}", note_pos)
+                        flags, f"旺文社:{kana_term}", note_pos, st_policy=policy)
                 add(kana_renyou, kana_renyou, lemma_j, "形容詞", conj,
-                    flags, f"旺文社:{kana_term}", note_pos)
+                    flags, f"旺文社:{kana_term}", note_pos, st_policy=policy)
                 continue
 
             conj = pos_class
@@ -304,11 +358,18 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
                                    f"旺文社:{kana_term}")
                         continue
                     flags = "WE"
-                    mod_k = choose_target(hk.modern_verb_candidates(kanji_term, conj), normal, morph)
-                    mod_j = choose_target(hk.modern_verb_candidates(kana_term, conj), normal, morph)
+                    mod_k = choose_modern_target(hk.modern_verb_candidates(kanji_term, conj),
+                                                 normal, morph, kanji_term)
+                    mod_j = choose_modern_target(hk.modern_verb_candidates(kana_term, conj),
+                                                 normal, morph, kana_term)
+                    manual = MANUAL_MODERN_BY_KANA.get(kana_term)
+                    if manual and manual in normal:
+                        mod_j = manual
                     lemma = mod_k or mod_j or kanji_term
+                    policy = "modern" if (mod_k or mod_j) else "classical"
                     add(kanji_renyou, kana_renyou, lemma, "動詞", conj,
-                        flags, f"旺文社:{kana_term}", f"{note_pos}; kana head skipped")
+                        flags, f"旺文社:{kana_term}", f"{note_pos}; kana head skipped",
+                        st_policy=policy)
                     continue
                 if not kana_renyou or kana_renyou[-1] not in WD_STRIP:
                     review_add(kanji_term or kana_term, "WD",
@@ -342,15 +403,29 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
                     f"{note_pos}; zero-okurigana W0", st_policy=policy)
                 continue
 
-            mod_k = choose_target(hk.modern_verb_candidates(kanji_term, conj), normal, morph)
-            mod_j = choose_target(hk.modern_verb_candidates(kana_term, conj), normal, morph)
+            both = MANUAL_BOTH_BY_KANA.get(kana_term)
+            if both:
+                primary, alt = both
+                add(kana_renyou, kana_renyou, primary, "動詞", conj,
+                    flags, f"旺文社:{kana_term}", f"{note_pos}; manual both",
+                    st_policy="both", st_target_alt=alt)
+                continue
+
+            mod_k = choose_modern_target(hk.modern_verb_candidates(kanji_term, conj),
+                                         normal, morph, kanji_term)
+            mod_j = choose_modern_target(hk.modern_verb_candidates(kana_term, conj),
+                                         normal, morph, kana_term)
+            manual = MANUAL_MODERN_BY_KANA.get(kana_term)
+            if manual and manual in normal:
+                mod_j = manual
             lemma_k = mod_k or mod_j or kanji_term or kana_term
             lemma_j = mod_j or mod_k or kana_term or kanji_term
+            policy = "modern" if (mod_k or mod_j) else "classical"
             if kanji_renyou:
                 add(kanji_renyou, kana_renyou, lemma_k, "動詞", conj,
-                    flags, f"旺文社:{kana_term}", note_pos)
+                    flags, f"旺文社:{kana_term}", note_pos, st_policy=policy)
             add(kana_renyou, kana_renyou, lemma_j, "動詞", conj,
-                flags, f"旺文社:{kana_term}", note_pos)
+                flags, f"旺文社:{kana_term}", note_pos, st_policy=policy)
 
     return rows
 
@@ -401,6 +476,9 @@ def augment_from_part(part_path: Path, rows: list[dict[str, str]],
 def is_covered_v2(head: str, covered: set[str]) -> bool:
     if norm_word(head) in covered:
         return True
+    override = V2_RENYOU_OVERRIDES.get(head)
+    if override and norm_word(override) in covered:
+        return True
     return any(norm_word(c) in covered for c in renyou_candidates(head))
 
 
@@ -450,6 +528,12 @@ def main() -> int:
     review: list[dict[str, str]] = []
     rows = build_rows(Path(args.mdict), normal, morph, review)
     augment_from_part(part_path, rows, normal, morph)
+    existing = {(r["head"], r["flags"]) for r in rows}
+    for row in MANUAL_ROWS:
+        key = (row["head"], row["flags"])
+        if key not in existing:
+            rows.append(dict(row))
+            existing.add(key)
     covered = build_covered(rows)
     collect_review_from_v2(Path(args.v2_audit), review, covered)
     review = dedupe_review(review)
