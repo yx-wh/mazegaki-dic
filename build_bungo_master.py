@@ -5,7 +5,11 @@
 数据来源:
     - 旺文社古語辞典 MDX 的見出し・品詞・活用表（歴史的仮名遣い）
     - ja_JP.part.txt 中已有的 XA/xA 形容詞条目（补充/校验）
-    - build/v2_audit.tsv 中仅 V2/v2 的条目（只进人工复核队列）
+    - build/v2_audit.tsv 中仅 V2/v2 的条目（未被 master 覆盖时进人工复核）
+
+旺文社は一つの見出しに複数の活用表を持つことがある（例: おそる は
+ラ四・ラ上二・ラ下二）。ここでは <pos> ではなく各 popup 表の表頭を
+正とし、表ごとに 1 行を生成する。
 
 首期只输出:
     WA  文語形容詞（ク/シク共用）
@@ -27,7 +31,8 @@ from __future__ import annotations
 import argparse
 import csv
 import re
-from collections import defaultdict
+import unicodedata
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Iterable
 
@@ -47,6 +52,10 @@ ST_RE = re.compile(r"st:(\S+)")
 
 WD_STRIP = set("けげせぜてでねべめれへゑ")
 WC_STRIP = set("きぎしじちぢにびみりひい")
+
+# 終止形末字 -> 上二段/下二段の連用形末字（V2 の review 去重用）
+_TO_I = dict(zip("うくぐすずつづぬふぶむゆる", "いきぎしじちぢにひびみいり"))
+_TO_E = dict(zip("うくぐすずつづぬふぶむゆる", "えけげせぜてでねへべめえれ"))
 
 
 def parse_part(part_path: Path) -> tuple[set[str], dict[str, list[str]]]:
@@ -104,39 +113,51 @@ def extract_headwords(html: str) -> tuple[str, str]:
     return kana, kanji
 
 
-def extract_renyou(html: str) -> str | None:
-    table = TABLE_RE.search(html)
-    if not table:
-        return None
-    cells = CELL_RE.findall(table.group(0))
-    if len(cells) < 14:
-        return None
-    texts = [TAG_RE.sub("", raw).strip() for _tag, raw in cells]
-    try:
-        idx = texts.index("連用")
-    except ValueError:
-        return None
-    # 1 行目が 7 列（型 + 未然..命令）、2 行目が 7 列（活用 + 各形）。
-    if idx + 7 >= len(cells):
-        return None
-    return hk.first_alt(cells[idx + 7][1])
+def extract_pos_texts(html: str) -> list[str]:
+    out: list[str] = []
+    for raw in POS_RE.findall(html):
+        text = TAG_RE.sub("", raw).strip()
+        if text:
+            out.append(text)
+    return out
 
 
-def classify_pos(pos: str) -> tuple[str, str] | None:
-    """返回 (pos_class, row) 或 None。
+def extract_tables(html: str) -> list[tuple[str, str]]:
+    """返回 [(表頭の活用型, 連用形セル), ...]。
+
+    表頭の 1 セル目が `形ク` / `ラ上二` / `ラ下二` など。`おそる` のように
+    同じ見出しに複数の表がある場合は、すべて返す。
+    """
+    out: list[tuple[str, str]] = []
+    for match in TABLE_RE.finditer(html):
+        cells = CELL_RE.findall(match.group(0))
+        if len(cells) < 14:
+            continue
+        texts = [TAG_RE.sub("", raw).strip() for _tag, raw in cells]
+        label = texts[0]
+        try:
+            idx = texts.index("連用")
+        except ValueError:
+            continue
+        if idx + 7 >= len(cells):
+            continue
+        out.append((label, hk.first_alt(cells[idx + 7][1])))
+    return out
+
+
+def classify_table(label: str) -> tuple[str, str] | None:
+    """表頭から (pos_class, row) を返す。
 
     pos_class: 形容詞 / 上二 / 下二
     row: ク / シク / ア / カ / サ / タ / ナ / ハ / マ / ヤ / ラ / ワ / ガ / ザ / ダ / バ
-
-    助動詞（助動ラ下二型）や接尾辞（接尾バ上二型）は独立語ではないので除外する。
     """
-    if pos.startswith("形ク"):
+    if label.startswith("形ク"):
         return "形容詞", "ク"
-    if pos.startswith("形シク"):
+    if label.startswith("形シク"):
         return "形容詞", "シク"
-    m = re.match(r"^[自他]([^\s]+?)(上二|下二)", pos)
-    if m:
-        return m.group(2), m.group(1)
+    m = re.match(r"^(.*?)(上二|下二)$", label)
+    if m and m.group(1):
+        return m.group(2), m.group(1)[-1]
     return None
 
 
@@ -144,6 +165,37 @@ def make_renyou(terminal: str, renyou_cell: str) -> str:
     if hk.ends_with_kana(terminal):
         return terminal[:-1] + renyou_cell
     return terminal
+
+
+def norm_word(text: str) -> str:
+    text = unicodedata.normalize("NFC", text)
+    return (text.replace("を", "お").replace("ゐ", "い").replace("ゑ", "え")
+                .replace("ヰ", "イ").replace("ヱ", "エ")
+                .replace("ぢ", "じ").replace("づ", "ず")
+                .replace("ヂ", "ジ").replace("ヅ", "ズ"))
+
+
+def renyou_candidates(terminal: str) -> list[str]:
+    """V2 の終止形から上二/下二の連用形候補を作る（review 去重用）。"""
+    if not hk.ends_with_kana(terminal):
+        return []
+    base, last = terminal[:-1], terminal[-1]
+    out: list[str] = []
+    if last in _TO_I:
+        out.append(base + _TO_I[last])
+    if last in _TO_E:
+        out.append(base + _TO_E[last])
+    return out
+
+
+def build_covered(rows: list[dict[str, str]]) -> set[str]:
+    covered: set[str] = set()
+    for row in rows:
+        for key in ("head", "reading", "lemma"):
+            value = (row.get(key) or "").strip()
+            if value:
+                covered.add(norm_word(value))
+    return covered
 
 
 def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
@@ -176,97 +228,106 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
             "note": note,
         })
 
-    for key, value in MDX(str(mdict_path)).items():
+    def review_add(head: str, flags: str, reason: str, source: str) -> None:
+        review.append({"head": head, "flags": flags, "reason": reason, "source": source})
+
+    for _key, value in MDX(str(mdict_path)).items():
         html = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
         if html.startswith("@@@LINK="):
             continue
-        pm = POS_RE.search(html)
-        if not pm:
+        pos_texts = extract_pos_texts(html)
+        if not any(("形ク" in p or "形シク" in p or "上二" in p or "下二" in p)
+                   for p in pos_texts):
             continue
-        pos_text = TAG_RE.sub("", pm.group(1)).strip()
-        cls = classify_pos(pos_text)
-        if not cls:
+        # 助動詞・接尾辞だけの項目は独立語ではないので対象外。
+        if pos_texts and all(("助動" in p or "接尾" in p) for p in pos_texts):
             continue
-        pos_class, row = cls
         kana_term, kanji_term = extract_headwords(html)
         if not kana_term:
             continue
-        renyou_cell = extract_renyou(html)
-        if not renyou_cell:
-            review.append({
-                "head": kanji_term or kana_term,
-                "flags": "",
-                "reason": f"活用表が取れない (pos={pos_text})",
-                "source": f"旺文社:{kana_term}",
-            })
+        tables = extract_tables(html)
+        if not tables:
+            review_add(kanji_term or kana_term, "",
+                       f"活用表が取れない (pos={','.join(pos_texts)})",
+                       f"旺文社:{kana_term}")
             continue
-        kana_renyou = make_renyou(kana_term, renyou_cell)
-        kanji_renyou = make_renyou(kanji_term, renyou_cell) if kanji_term else ""
 
-        if pos_class == "形容詞":
-            conj = row
-            flags = "WA"
-            mod_k = choose_target(hk.modern_adjective_candidates(kanji_term, conj), normal, morph)
-            mod_j = choose_target(hk.modern_adjective_candidates(kana_term, conj), normal, morph)
+        for label, renyou_cell in tables:
+            cls = classify_table(label)
+            if not cls:
+                # ラ四 など首期対象外の表は無視する。
+                continue
+            pos_class, row = cls
+            kana_renyou = make_renyou(kana_term, renyou_cell)
+            kanji_renyou = make_renyou(kanji_term, renyou_cell) if kanji_term else ""
+            note_pos = f"表={label}; pos={','.join(pos_texts)}"
+
+            if pos_class == "形容詞":
+                conj = row
+                flags = "WA"
+                mod_k = choose_target(hk.modern_adjective_candidates(kanji_term, conj), normal, morph)
+                mod_j = choose_target(hk.modern_adjective_candidates(kana_term, conj), normal, morph)
+                lemma_k = mod_k or mod_j or kanji_term or kana_term
+                lemma_j = mod_j or mod_k or kana_term or kanji_term
+                if kanji_renyou:
+                    add(kanji_renyou, kana_renyou, lemma_k, "形容詞", conj,
+                        flags, f"旺文社:{kana_term}", note_pos)
+                add(kana_renyou, kana_renyou, lemma_j, "形容詞", conj,
+                    flags, f"旺文社:{kana_term}", note_pos)
+                continue
+
+            conj = pos_class
+            if pos_class == "上二":
+                if not kana_renyou or kana_renyou[-1] not in WC_STRIP:
+                    review_add(kanji_term or kana_term, "WC",
+                               f"上二段の連用形末尾が想定外: {kana_renyou}",
+                               f"旺文社:{kana_term}")
+                    continue
+                flags = "WC"
+            else:  # 下二
+                if row == "ア":
+                    # kana head「え」は FULLSTRIP が必要になるため使わない。
+                    # 漢字語幹（得）にだけ 0->る/れ/よ を当てる。
+                    if not kanji_renyou or not kanji_term or hk.ends_with_kana(kanji_term):
+                        review_add(kanji_term or kana_term, "WE",
+                                   "ア行下二段で漢字語幹の連用形を特定できない",
+                                   f"旺文社:{kana_term}")
+                        continue
+                    flags = "WE"
+                    mod_k = choose_target(hk.modern_verb_candidates(kanji_term, conj), normal, morph)
+                    mod_j = choose_target(hk.modern_verb_candidates(kana_term, conj), normal, morph)
+                    lemma = mod_k or mod_j or kanji_term
+                    add(kanji_renyou, kana_renyou, lemma, "動詞", conj,
+                        flags, f"旺文社:{kana_term}", f"{note_pos}; kana head skipped")
+                    continue
+                if row == "ヤ":
+                    flags = "WF"
+                else:
+                    if not kana_renyou or kana_renyou[-1] not in WD_STRIP:
+                        review_add(kanji_term or kana_term, "WD",
+                                   f"下二段の連用形末尾が想定外: {kana_renyou}",
+                                   f"旺文社:{kana_term}")
+                        continue
+                    flags = "WD"
+
+            # 漢字語幹が「寝」のように仮名語尾を持たない場合、WD/WC の
+            # 接尾辞規則は適用できない（kana head も一文字で FULLSTRIP が必要）。
+            # 得 は WE の 0->る/れ/よ で別扱い済み。
+            if kanji_renyou and flags in ("WC", "WD", "WF") and not hk.ends_with_kana(kanji_renyou):
+                review_add(kanji_term or kana_term, flags,
+                           f"漢字語幹に仮名語尾がない: {kanji_renyou}",
+                           f"旺文社:{kana_term}")
+                continue
+
+            mod_k = choose_target(hk.modern_verb_candidates(kanji_term, conj), normal, morph)
+            mod_j = choose_target(hk.modern_verb_candidates(kana_term, conj), normal, morph)
             lemma_k = mod_k or mod_j or kanji_term or kana_term
             lemma_j = mod_j or mod_k or kana_term or kanji_term
             if kanji_renyou:
-                add(kanji_renyou, kana_renyou, lemma_k, "形容詞", conj,
-                    flags, f"旺文社:{kana_term}", f"pos={pos_text}")
-            add(kana_renyou, kana_renyou, lemma_j, "形容詞", conj,
-                flags, f"旺文社:{kana_term}", f"pos={pos_text}")
-            continue
-
-        conj = pos_class
-        if pos_class == "上二":
-            if not kana_renyou or kana_renyou[-1] not in WC_STRIP:
-                review.append({"head": kanji_term or kana_term, "flags": "WC",
-                               "reason": f"上二段の連用形末尾が想定外: {kana_renyou}", "source": f"旺文社:{kana_term}"})
-                continue
-            flags = "WC"
-        else:  # 下二
-            if row == "ア":
-                # kana head「え」は FULLSTRIP が必要になるため使わない。
-                # 漢字語幹（得）にだけ 0->る/れ/よ を当てる。
-                if not kanji_renyou or not kanji_term or hk.ends_with_kana(kanji_term):
-                    review.append({"head": kanji_term or kana_term, "flags": "WE",
-                                   "reason": "ア行下二段で漢字語幹の連用形を特定できない",
-                                   "source": f"旺文社:{kana_term}"})
-                    continue
-                flags = "WE"
-                mod_k = choose_target(hk.modern_verb_candidates(kanji_term, conj), normal, morph)
-                mod_j = choose_target(hk.modern_verb_candidates(kana_term, conj), normal, morph)
-                lemma = mod_k or mod_j or kanji_term
-                add(kanji_renyou, kana_renyou, lemma, "動詞", conj,
-                    flags, f"旺文社:{kana_term}", f"pos={pos_text}; kana head skipped")
-                continue
-            if row == "ヤ":
-                flags = "WF"
-            else:
-                if not kana_renyou or kana_renyou[-1] not in WD_STRIP:
-                    review.append({"head": kanji_term or kana_term, "flags": "WD",
-                                   "reason": f"下二段の連用形末尾が想定外: {kana_renyou}", "source": f"旺文社:{kana_term}"})
-                    continue
-                flags = "WD"
-
-        # 漢字語幹が「寝」のように仮名語尾を持たない場合、WD/WC の
-        # 接尾辞規則は適用できない（kana head も一文字で FULLSTRIP が必要）。
-        # 得 は WE の 0->る/れ/よ で別扱い済み。
-        if kanji_renyou and flags in ("WC", "WD", "WF") and not hk.ends_with_kana(kanji_renyou):
-            review.append({"head": kanji_term or kana_term, "flags": flags,
-                           "reason": f"漢字語幹に仮名語尾がない: {kanji_renyou}",
-                           "source": f"旺文社:{kana_term}"})
-            continue
-
-        mod_k = choose_target(hk.modern_verb_candidates(kanji_term, conj), normal, morph)
-        mod_j = choose_target(hk.modern_verb_candidates(kana_term, conj), normal, morph)
-        lemma_k = mod_k or mod_j or kanji_term or kana_term
-        lemma_j = mod_j or mod_k or kana_term or kanji_term
-        if kanji_renyou:
-            add(kanji_renyou, kana_renyou, lemma_k, "動詞", conj,
-                flags, f"旺文社:{kana_term}", f"pos={pos_text}")
-        add(kana_renyou, kana_renyou, lemma_j, "動詞", conj,
-            flags, f"旺文社:{kana_term}", f"pos={pos_text}")
+                add(kanji_renyou, kana_renyou, lemma_k, "動詞", conj,
+                    flags, f"旺文社:{kana_term}", note_pos)
+            add(kana_renyou, kana_renyou, lemma_j, "動詞", conj,
+                flags, f"旺文社:{kana_term}", note_pos)
 
     return rows
 
@@ -312,7 +373,14 @@ def augment_from_part(part_path: Path, rows: list[dict[str, str]],
             })
 
 
-def collect_review_from_v2(review_path: Path, review: list[dict[str, str]]) -> None:
+def is_covered_v2(head: str, covered: set[str]) -> bool:
+    if norm_word(head) in covered:
+        return True
+    return any(norm_word(c) in covered for c in renyou_candidates(head))
+
+
+def collect_review_from_v2(review_path: Path, review: list[dict[str, str]],
+                           covered: set[str]) -> None:
     if not review_path.exists():
         return
     with review_path.open(encoding="utf-8") as fh:
@@ -320,12 +388,27 @@ def collect_review_from_v2(review_path: Path, review: list[dict[str, str]]) -> N
         for row in reader:
             if row.get("category") != "only_v2":
                 continue
+            head = row.get("head", "")
+            if is_covered_v2(head, covered):
+                continue
             review.append({
-                "head": row.get("head", ""),
+                "head": head,
                 "flags": row.get("flags", ""),
                 "reason": row.get("reason", "") or "V2 单独，需要人工判定上二/下二",
                 "source": f"v2_audit line {row.get('line', '')}",
             })
+
+
+def dedupe_review(review: list[dict[str, str]]) -> list[dict[str, str]]:
+    seen: set[tuple[str, str, str]] = set()
+    out: list[dict[str, str]] = []
+    for row in review:
+        key = (row.get("head", ""), row.get("flags", ""), row.get("reason", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
 
 
 def main() -> int:
@@ -342,7 +425,9 @@ def main() -> int:
     review: list[dict[str, str]] = []
     rows = build_rows(Path(args.mdict), normal, morph, review)
     augment_from_part(part_path, rows, normal, morph)
-    collect_review_from_v2(Path(args.v2_audit), review)
+    covered = build_covered(rows)
+    collect_review_from_v2(Path(args.v2_audit), review, covered)
+    review = dedupe_review(review)
 
     rows.sort(key=lambda r: (r["flags"], r["head"]))
     out = Path(args.out)
@@ -350,18 +435,18 @@ def main() -> int:
         writer = csv.DictWriter(fh, fieldnames=[
             "head", "reading", "lemma", "pos", "conjugation",
             "st_targets", "flags", "source", "note",
-        ])
+        ], lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
     rev = Path(args.review)
     rev.parent.mkdir(parents=True, exist_ok=True)
     with rev.open("w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=["head", "flags", "reason", "source"], delimiter="\t")
+        writer = csv.DictWriter(fh, fieldnames=["head", "flags", "reason", "source"],
+                                delimiter="\t", lineterminator="\n")
         writer.writeheader()
         writer.writerows(review)
 
-    from collections import Counter
     counts = Counter(r["flags"] for r in rows)
     print(f"[info] master: {out} ({len(rows)} 行) {dict(sorted(counts.items()))}")
     print(f"[info] review: {rev} ({len(review)} 行)")
