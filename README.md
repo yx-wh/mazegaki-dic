@@ -159,6 +159,21 @@ head 本身就是全部表面。不要写 `SFX W0 Y 0`；Hunspell 会因此停�
 - `check_bungo_coverage.py`：用 `hunspell_probe` 比较 baseline 与 candidate，
   `only_baseline` 不为 0 时不应退场旧 `XA…Xx`。
 
+### lookup_v2.py
+
+用七部电子辞典解析 `build/bungo_review.tsv` 里剩余的 V2/v2 条目：
+
+```bash
+python3 lookup_v2.py
+```
+
+- 词头同时尝试 `う / ふ` 历史假名变体；
+- 解析 `@@@LINK=`，把链接目标里的活用型也算进来；
+- 只有「活用型唯一、行也唯一」才标 `auto=1`（`WC`/`WD`）；
+- `四段`、`五段`、`上一`、`下一`、`上二+下二`、多行、无 POS 等一律
+  `auto=0`，只记录候选，不自动迁移；
+- 输出 `build/v2_dictionary.tsv`，供人工复核。
+
 ### apply_iconv_to_dic.py
 
 `ja_JP.aff` の `ICONV`（旧字体・繁体→新字体）に合わせて、`.dic` と
