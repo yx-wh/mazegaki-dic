@@ -223,6 +223,9 @@ python3 add_homonym_flag.py ja_JP.dic --apply<br/>
 hunspell 1.7.3–1.7.6 の `HashMgr::add_word()` は「同 head・affix flag なし」の行を
 `HENTRY_DATA`（`st:` など）を比較せず重複として捨てるため、たとえば
 
+（両行に異なる flag が既にある場合は flag だけで区別できますが、スクリプトは
+一律に `Zz` を付けるので、追加されても問題ありません。）
+
 ```
 青み st:青味
 青み st:青身

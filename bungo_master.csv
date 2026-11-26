@@ -1,4 +1,5 @@
 head,reading,lemma,pos,conjugation,st_targets,st_policy,st_target_alt,flags,source,note
+あふる,あふる,あふる,動詞,四段,あふる,classical,,4A4I4E,v2_audit:7331,煽る ラ四段; st direct classical form
 さ寝,さね,さ寝,動詞,下二,さ寝,classical,,W0,旺文社:さぬ,表=ナ下二; pos=自ナ下二; zero-okurigana W0
 さ寝さ寝,さねさね,さ寝さ寝,動詞,下二,さ寝さ寝,classical,,W0,旺文社:さねさぬ,表=ナ下二; pos=自ナ下二; zero-okurigana W0
 出,で,出る,動詞,下二,出る,modern,,W0,旺文社:づ,表=ダ下二; pos=自ダ下二; zero-okurigana W0
@@ -2746,6 +2747,7 @@ head,reading,lemma,pos,conjugation,st_targets,st_policy,st_target_alt,flags,sour
 あひはて,あひはて,相果てる,動詞,下二,相果てる,modern,,WD,旺文社:あひはつ,表=タ下二; pos=自タ下二
 あびせ,あびせ,あびせる,動詞,下二,あびせる,modern,,WD,v2_dictionary:7303,"V2 auto; 下二=3; sources=大辞林,大辞泉,広辞苑7"
 あふのけ,あふのけ,仰のける,動詞,下二,仰のける,modern,,WD,旺文社:あふのく,"表=カ下二; pos=自カ四,他カ下二"
+あふれ,あふれ,あふれる,動詞,下二,あふれる,both,あふる,WD,v2_audit:7331,溢る ラ下二段; modern + classical st
 あぶせ,あぶせ,あぶす,動詞,下二,あぶす,classical,,WD,旺文社:あぶす,"表=サ下二; pos=他サ四,他サ下二"
 あぶれ,あぶれ,あぶれる,動詞,下二,あぶれる,modern,,WD,旺文社:あぶる,表=ラ下二; pos=自ラ下二
 あへ,あへ,あえる,動詞,下二,あえる,modern,,WD,旺文社:あふ,"表=ハ下二; pos=自ハ四,他ハ下二"

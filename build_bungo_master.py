@@ -85,6 +85,32 @@ MANUAL_ROWS = [
         "source": "v2_audit:2661",
         "note": "あきさぶ バ行上二段; 大辞泉/大辞林/広辞苑",
     },
+    {
+        "head": "あふる",
+        "reading": "あふる",
+        "lemma": "あふる",
+        "pos": "動詞",
+        "conjugation": "四段",
+        "st_targets": "あふる",
+        "st_policy": "classical",
+        "st_target_alt": "",
+        "flags": "4A4I4E",
+        "source": "v2_audit:7331",
+        "note": "煽る ラ四段; st direct classical form",
+    },
+    {
+        "head": "あふれ",
+        "reading": "あふれ",
+        "lemma": "あふれる",
+        "pos": "動詞",
+        "conjugation": "下二",
+        "st_targets": "あふれる",
+        "st_policy": "both",
+        "st_target_alt": "あふる",
+        "flags": "WD",
+        "source": "v2_audit:7331",
+        "note": "溢る ラ下二段; modern + classical st",
+    },
 ]
 
 # V2 終止形 -> 実際の連用形（規則的な _TO_I/_TO_E で届かないもの）。
