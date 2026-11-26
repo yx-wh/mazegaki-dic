@@ -13,10 +13,10 @@
 
 首期只输出:
     WA  文語形容詞（ク/シク共用）
-    WC  文語上二段
-    WD  文語下二段（非ア/ヤ行）
+    WC  文語上二段（ヤ行 い、ワ行 ゐ）
+    WD  文語下二段（ヤ行 え、ワ行 ゑ を含む。ア行は WE）
     WE  文語ア行下二段（漢字語幹、得 など）
-    WF  文語ヤ行下二段
+    W0  零 okurigana 漢字語幹（消/寝/隠寝/来経/言出 など、規則なし）
 
 用法:
     python3 build_bungo_master.py \
@@ -50,8 +50,15 @@ CELL_RE = re.compile(r"<t([hd])[^>]*>(.*?)</t\1>", re.S | re.I)
 TAG_RE = re.compile(r"<[^>]+>", re.S)
 ST_RE = re.compile(r"st:(\S+)")
 
-WD_STRIP = set("けげせぜてでねべめれへゑ")
-WC_STRIP = set("きぎしじちぢにびみりひい")
+WD_STRIP = set("けげせぜてでねべめれへゑえ")
+WC_STRIP = set("きぎしじちぢにびみりひいゐ")
+
+# 零 okurigana 語幹でも、現代語形が別語になるものは古典形を st にする。
+# 言出（ことづ）の現代「言い出す」は 言ひ出づ 由来で、別語。
+CLASSICAL_ONLY_ZERO = {"言出"}
+
+# 現代語形が自動候補に出ないが、実在する零 okurigana 語幹の補完。
+MANUAL_MODERN_ZERO = {"消": "消える"}
 
 # 終止形末字 -> 上二段/下二段の連用形末字（V2 の review 去重用）
 _TO_I = dict(zip("うくぐすずつづぬふぶむゆる", "いきぎしじちぢにひびみいり"))
@@ -209,7 +216,8 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
     seen: set[tuple[str, str]] = set()
 
     def add(head: str, reading: str, lemma: str, pos: str, conj: str,
-            flags: str, source: str, note: str) -> None:
+            flags: str, source: str, note: str,
+            st_policy: str = "modern", st_target_alt: str = "") -> None:
         if not head or not flags:
             return
         key = (head, flags)
@@ -223,6 +231,8 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
             "pos": pos,
             "conjugation": conj,
             "st_targets": lemma,
+            "st_policy": st_policy,
+            "st_target_alt": st_target_alt,
             "flags": flags,
             "source": source,
             "note": note,
@@ -300,23 +310,36 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
                     add(kanji_renyou, kana_renyou, lemma, "動詞", conj,
                         flags, f"旺文社:{kana_term}", f"{note_pos}; kana head skipped")
                     continue
-                if row == "ヤ":
-                    flags = "WF"
-                else:
-                    if not kana_renyou or kana_renyou[-1] not in WD_STRIP:
-                        review_add(kanji_term or kana_term, "WD",
-                                   f"下二段の連用形末尾が想定外: {kana_renyou}",
-                                   f"旺文社:{kana_term}")
-                        continue
-                    flags = "WD"
+                if not kana_renyou or kana_renyou[-1] not in WD_STRIP:
+                    review_add(kanji_term or kana_term, "WD",
+                               f"下二段の連用形末尾が想定外: {kana_renyou}",
+                               f"旺文社:{kana_term}")
+                    continue
+                flags = "WD"
 
             # 漢字語幹が「寝」のように仮名語尾を持たない場合、WD/WC の
             # 接尾辞規則は適用できない（kana head も一文字で FULLSTRIP が必要）。
             # 得 は WE の 0->る/れ/よ で別扱い済み。
-            if kanji_renyou and flags in ("WC", "WD", "WF") and not hk.ends_with_kana(kanji_renyou):
-                review_add(kanji_term or kana_term, flags,
-                           f"漢字語幹に仮名語尾がない: {kanji_renyou}",
-                           f"旺文社:{kana_term}")
+            # それ以外は零 okurigana 表面詞として W0 で 1 行だけ追加する。
+            if kanji_renyou and flags in ("WC", "WD") and not hk.ends_with_kana(kanji_renyou):
+                mod_k = choose_target(hk.modern_verb_candidates(kanji_term, conj), normal, morph)
+                mod_j = choose_target(hk.modern_verb_candidates(kana_term, conj), normal, morph)
+                modern = mod_k or mod_j
+                # 候補が head 自身なら現代形ではない（来経→来経 など）。
+                if modern in (kanji_renyou, kana_renyou):
+                    modern = ""
+                manual = MANUAL_MODERN_ZERO.get(kanji_renyou) or MANUAL_MODERN_ZERO.get(kanji_term or "")
+                if manual and manual in normal:
+                    modern = manual
+                if kanji_term in CLASSICAL_ONLY_ZERO:
+                    target, policy = kanji_term, "classical"
+                elif modern:
+                    target, policy = modern, "modern"
+                else:
+                    target, policy = (kanji_term or kanji_renyou), "classical"
+                add(kanji_renyou, kana_renyou, target, "動詞", conj,
+                    "W0", f"旺文社:{kana_term}",
+                    f"{note_pos}; zero-okurigana W0", st_policy=policy)
                 continue
 
             mod_k = choose_target(hk.modern_verb_candidates(kanji_term, conj), normal, morph)
@@ -367,6 +390,8 @@ def augment_from_part(part_path: Path, rows: list[dict[str, str]],
                 "pos": "形容詞",
                 "conjugation": conj,
                 "st_targets": target,
+                "st_policy": "modern",
+                "st_target_alt": "",
                 "flags": "WA",
                 "source": f"part.txt:{line_no}",
                 "note": "part.txt XA/xA supplement",
@@ -434,7 +459,7 @@ def main() -> int:
     with out.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=[
             "head", "reading", "lemma", "pos", "conjugation",
-            "st_targets", "flags", "source", "note",
+            "st_targets", "st_policy", "st_target_alt", "flags", "source", "note",
         ], lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)

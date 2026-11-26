@@ -4,10 +4,10 @@
 
 対象:
     WA  文語形容詞（ク/シク共用、head は連用形）
-    WC  文語上二段
-    WD  文語下二段（非え行）
+    WC  文語上二段（ヤ行 い、ワ行 ゐ）
+    WD  文語下二段（ヤ行 え、ワ行 ゑ。ア行は WE）
     WE  文語ア行下二段（漢字語幹。0->る/れ/よ）
-    WF  文語ヤ行下二段（え->ゆる/ゆれ、0->よ）
+    W0  零 okurigana 漢字語幹の未定義マーカー（Zz と同様、aff で定義しない）
 
 検査内容:
     - FLAG long と二文字旗標
@@ -27,16 +27,15 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-NEW_FLAGS = ("WA", "WC", "WD", "WE", "WF")
+NEW_FLAGS = ("WA", "WC", "WD", "WE")
 FLAG_LEN = 2
 
 # 各旗標で許可する stripping（命令形の 0 を含む）。
 EXPECTED_STRIP = {
     "WA": {"く"},
-    "WC": {"き", "ぎ", "し", "じ", "ち", "ぢ", "に", "び", "み", "り", "ひ", "い", "0"},
-    "WD": {"け", "げ", "せ", "ぜ", "て", "で", "ね", "べ", "め", "れ", "へ", "ゑ", "0"},
+    "WC": {"き", "ぎ", "し", "じ", "ち", "ぢ", "に", "び", "み", "り", "ひ", "い", "ゐ", "0"},
+    "WD": {"け", "げ", "せ", "ぜ", "て", "で", "ね", "べ", "め", "れ", "へ", "ゑ", "え", "0"},
     "WE": {"0"},
-    "WF": {"え", "0"},
 }
 
 
@@ -108,6 +107,8 @@ def check(path: Path) -> list[str]:
         errors.append("FLAG long が宣言されていません")
     if re.search(r"(?m)^\s*(?:SFX|PFX)\s+Zz\s+", text):
         errors.append("Zz が affix 旗標として定義されています（未定義のままにする必要があります）")
+    if re.search(r"(?m)^\s*(?:SFX|PFX)\s+W0\s+", text):
+        errors.append("W0 が affix 旗標として定義されています（未定義のままにする必要があります）")
 
     for flag in NEW_FLAGS:
         d = defs.get(flag)
@@ -171,6 +172,7 @@ def main() -> int:
         d = defs[flag]
         print(f"  {flag}: {len(d.rules)} 規則（宣言 {d.declared}）")
     print("  Zz: 未定義")
+    print("  W0: 未定義")
     return 0
 
 

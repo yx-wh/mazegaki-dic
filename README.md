@@ -102,9 +102,12 @@ python3 merge_with_count.py A B C<br/>
 
 ## 文語（古文）支持
 
-首期覆盖文語形容詞与上二段・下二段动词，使用 `ja_JP.aff` 的 `WA/WC/WD/WE/WF`。
-`WA` 是ク/シク共用的形容詞旗标；`WC` 上二段、`WD` 下二段（非ア/ヤ行）、
-`WE` ア行下二段（`得` など漢字語幹）、`WF` ヤ行下二段（`越ゆ` など）。
+首期覆盖文語形容詞与上二段・下二段动词，使用 `ja_JP.aff` 的 `WA/WC/WD/WE/W0`。
+`WA` 是ク/シク共用的形容詞旗标；`WC` 上二段（ヤ行 `い`、ワ行 `ゐ`）、
+`WD` 下二段（ヤ行 `え`、ワ行 `ゑ` を含む）、`WE` ア行下二段（`得` など漢字語幹）。
+`W0` 是未定义标记（和 `Zz` 一样，绝不能在 aff 里定义），用于 `消`、`寝`、
+`隠寝`、`来経`、`言出` 这类汉字语干：六个活用形表面相同，不需要任何词尾规则，
+head 本身就是全部表面。不要写 `SFX W0 Y 0`；Hunspell 会因此停止加载后续 SFX。
 
 - head 用連用形，例如 `熱く/WA st:熱い`、`あつく/WA st:あつい`、`奇しく/WA st:奇し`。
 - `WA` 的 `[^し]く→し` 与 `しく→0` 让 `あつし`/`たのし` 继承 `st:`；`く→い`/`く→しい` 不做。
@@ -128,6 +131,21 @@ python3 merge_with_count.py A B C<br/>
 `generate_bungo.py` 把 master 转成 `bungo_st.txt`；`apply_bungo_patch.py`
 把 `bungo_st.txt` 追加到 `ja_JP.part.txt`，输出 `ja_JP.part_bungo.txt`。
 只跳过完全相同的行，不按 head 合并。
+
+`bungo_master.csv` 用 `st_policy` 决定 `st:` 的输出方式：
+
+- `st_targets`：canonical 目标（`both` 时放现代目标）。
+- `st_policy=modern` / `classical`：输出一行 `head/flags st:目标`。
+- `st_policy=both`：输出两行同 head/flags 的行，分别 `st:` 现代目标和
+  `st_target_alt` 里的古典目标；`st_target_alt` 为空时取 `st_targets` 的第二项。
+- 每条目标单独一行，不把多个 `st:` 塞进同一行；GoldenDict-ng 的
+  `collectWordForms()` 对每条 analysis 只取第一个 `st:`，分行才能两个都显示。
+- head 与 `st:` 目标的书写类型要一致：汉字 head 指向含汉字目标，纯假名
+  head 才指向纯假名目标。`消 → く` 这种汉字到单假名的跳转会带出
+  `く【苦】`、`く【九】` 等同名词头。
+- `generate_bungo.py` 默认汇总书写类型不一致的条目；加 `--strict-script`
+  时遇到不一致直接失败。现有 master 还有历史遗留的 kana head → kanji st
+  回退，所以严格模式要等这批数据清理后再接入 CI。
 
 ### historical_kana.py
 

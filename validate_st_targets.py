@@ -80,10 +80,11 @@ def collect_heads(path: Path) -> set[str]:
 def read_targets(master: Path) -> list[str]:
     targets: set[str] = set()
     for row in csv.DictReader(master.open(encoding="utf-8")):
-        for t in re.split(r"[;；]", row.get("st_targets") or ""):
-            t = t.strip()
-            if t:
-                targets.add(t)
+        for field in ("st_targets", "st_target_alt"):
+            for t in re.split(r"[;；]", row.get(field) or ""):
+                t = t.strip()
+                if t:
+                    targets.add(t)
     return sorted(targets)
 
 
