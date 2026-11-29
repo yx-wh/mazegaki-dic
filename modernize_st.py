@@ -112,6 +112,7 @@ def main() -> int:
     # 既存の映射を保持する。final master に対して再実行しても、以前の
     # 変換が落ちて builder 側の st: が巻き戻らないようにする。
     mapping: dict[str, str] = {}
+    hits: dict[tuple[str, str], tuple[str, str]] = {}
     out = Path(args.out)
     if out.exists():
         with out.open(encoding="utf-8", newline="") as fh:
@@ -120,6 +121,8 @@ def main() -> int:
                 new = (item.get("new") or "").strip()
                 if old and new:
                     mapping[old] = new
+                    hits[(old, new)] = ((item.get("old_hits") or "").strip(),
+                                        (item.get("new_hits") or "").strip())
 
     converted: list[tuple[str, str, int, int]] = []
     kept = 0
@@ -144,13 +147,16 @@ def main() -> int:
         new_score, new = candidates[0]
         converted.append((target, new, original_score, new_score))
         mapping[target] = new
+        hits[(target, new)] = (str(original_score), str(new_score))
 
     with out.open("w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=["old", "new", "old_hits", "new_hits"],
-                                delimiter="\t", lineterminator="\n")
-        writer.writeheader()
+        fh.write("old\tnew\told_hits\tnew_hits\n")
         for old, new in sorted(mapping.items()):
-            writer.writerow({"old": old, "new": new, "old_hits": "", "new_hits": ""})
+            old_hits, new_hits = hits.get((old, new), ("", ""))
+            line = f"{old}\t{new}"
+            if old_hits or new_hits:
+                line += f"\t{old_hits}\t{new_hits}"
+            fh.write(line + "\n")
 
     print(f"[info] targets={len(targets)} converted={len(converted)} kept={kept} "
           f"unmatched={unmatched} map={len(mapping)}")

@@ -88,12 +88,33 @@ python3 check_bungo_coverage.py \
 最终复制到 `../hunspell_ja_JP/ja_JP.dic`；`ja_JP.aff` 只留在
 `hunspell_ja_JP`，不要反向复制。
 
+人工复核过的二段/零 okurigana 行写到 `nidan_manual.tsv`，由
+`build_bungo_master.py --nidan-manual` 读取；不要把 `bungo_review.tsv`
+的未确认行直接批量标 `auto=1`。同音异词、同源但非直接现代形、以及
+零 okurigana 都需要在文件里显式给 `renyou` / `flags` / `st_targets`。
+
 ## 文语 head/st 约定
 
 - `head` 用历史假名的連用形，再交给 `WA` / `WC` / `WD` / `WE` / `W0` 派生。
-- `st:` 目标不管指向现代词还是文语词，一律用**现代假名表记**；`head` 可以
-  是 `おもひ...`、`あざへ`，但 `st:` 不应写 `おもひ...`、`あざふ`。
-  例: `おもひぐまなく/WA st:おもいぐまなし`、`あざへ/WD st:あざう`。
+- `st:` 目标是辞典里实际存在的 head 写法。纯假名目标用**现代假名**；
+  汉字混写目标保留该 head 的假名部分，不能机械把所有混写目标都改成现代
+  假名。`head` 可以是 `おもひ...`、`あざへ`，但纯假名 `st:` 不应写
+  `おもひ...`、`あざふ`。例: `おもひぐまなく/WA st:おもいぐまなし`、
+  `あざへ/WD st:あざう`（只写古典；`あざなう` 是同源词，不是直接现代形，
+  不写 `st:`）、`崇へ/WD st:崇ふ`。
+- 用 MDX 的 exact-key 检索和正文核对验证过：
+  `あがまう` 5/5、`あざう` 5/5；`崇ふ` 3、`崇う` 0；
+  `思ふ` 5、`思う` 5、`おもう` 5；`落ちる` 4、`落つ` 5；`糾う` 3。
+  所以不能只按“有没有汉字”判断历史/现代，必须看 target 是否是实际 head；
+  纯假名才统一现代假名，混写以该辞书 head 为准（常见历史 `崇ふ`，也存在
+  现代 `思う`/`落ちる`）。
+- exact-key 命中只证明这个写法存在，**不证明是同词、同读音、同品词**。
+  例如 `あざう` 的正文是 `あざ・う【糾ふ】〔あざふ〕動ハ下二`，而
+  `あざなう` 是另一个现代词 `あざな・う【糾う】〔あざなふ〕動ワ五（ハ四）`；
+  `糾う` 这个 key 在部分辞典里只是指向 `あざう` 的链接。给 `あざへ/WD`
+  写 `st:` 时只能指向 `あざう`，不能因为 `糾う` 能搜到就改指
+  `あざなう`。`思う`（现代）和 `思ふ`（古典）同理，按词条身份选，不能
+  只看字面。
 - `st:` 不是“必须指向现代词”，也可以指向古典形；要求只是现代假名。
   同一 head 同时要现代形和古典形时分行写，并各自带 `Zz`。例:
   `あふれ/WD st:あふれる`、`あふれ/WD st:あふる`、`あふる/4A4I4E st:あふる`。
@@ -120,6 +141,13 @@ python3 check_bungo_coverage.py \
 - `modernize_st.py` 用五部辞典的见出词命中数生成 `st_modern.tsv`；
   `build_bungo_master.py` 默认读取该表并应用到 `st_targets` / `st_target_alt`。
   只转换辞典里存在的现代假名候选；映射表会保留旧映射，重复运行不要清空。
+- 二段动词的现代/古典双 `st:` 由 `audit_nidan_both.py` 生成 `nidan_both.tsv`；
+  只有确认了双方词条和交叉引用的行才设 `st_policy=both`，未确认的留在
+  `build/nidan_both_audit.tsv`，不要直接批量猜。
+- 未确认行按 `action` 处理：`set_policy_classical` 只改 policy（target 已是
+  文语品词）；`use_classical` 才按 `suggested_st` 回退目标；`check_crossref`
+  是确认同一 lexeme 后才设 `both`。`build/nidan_both_review.tsv` 的
+  `terminal_docs` / `modern_docs` 只是词头命中，不是同词保证，仍要看正文。
 
 ## 文语旗标注意
 

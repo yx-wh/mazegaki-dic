@@ -135,6 +135,10 @@ V2 終止形转成 `WC`/`WD` 連用形行：按末字和唯一行推 `連用形`
 okurigana（`出来得`、`有り得`、`纏き寝`）和行冲突条目不会自动迁移，仍留在
 review。
 
+`--nidan-manual nidan_manual.tsv` 读取人工复核过的行（`renyou` / `flags` /
+`conjugation` / `st_targets`）。同源但非直接现代形、同音异词和零 okurigana
+条目，确认后才写回；不要把所有 review 行直接设 `auto=1`。
+
 ### modernize_st.py / st_modern.tsv
 
 `st:` 目标统一使用现代假名表记（`head` 仍是历史假名连用形）。`modernize_st.py`
@@ -149,6 +153,44 @@ python3 build_bungo_master.py --st-map st_modern.tsv
 `build_bungo_master.py` 默认读取根目录的 `st_modern.tsv`，把
 `st_targets`/`st_target_alt` 按映射归一。
 
+### audit_nidan_both.py / nidan_both.tsv
+
+二段动词同时有现代形和古典辞书形时，`st:` 应写两行。`audit_nidan_both.py`
+逐个检查：
+
+- 从 `source` / `v2_dictionary` 还原古典终止形
+- 在七部辞典里确认它是二段动词
+- 确认 `st_targets` 是现代上一/下一/五段词
+- 两个词条正文互相提到对方时视为同一 lexeme
+
+```bash
+python3 audit_nidan_both.py
+python3 build_bungo_master.py --both-map nidan_both.tsv
+```
+
+`nidan_both.tsv` 是确认表；`build/nidan_both_audit.tsv` 保留全量状态
+（`confirmed` / `no_crossref` / `modern_not_modern_verb` 等），未确认的
+不会自动写入。`build/nidan_both_review.tsv` 是未确认行的复核表，带
+`terminal_docs` / `modern_docs`（命中的辞典）、`suggested_st` 和
+`action`，可以直接按 action 筛：
+
+- `set_policy_classical`：`st_targets` 虽然用现代假名写，但词性仍是文语
+  二段（如 `いいわぶ`）。target 可以保留，只把 `st_policy` 改成
+  `classical`，不要误设 `both`。
+- `use_classical`：`st_targets` 在现代辞典里连词头都没有，`suggested_st`
+  给出同一词条的古典形；例如 `崇へ` 的 `崇う` 应回退到 `崇ふ`。
+- `check_modern_pos`：词头存在但没有抽出活用型，先人工确认 target。
+- `check_crossref`：现代上一/下一/五段词和古典词都在，但正文没有互相
+  照应；确认是同一 lexeme 后才设 `both`。
+- `check_terminal` / `check_terminal_pos`：古典终止形本身缺失或活用型
+  不匹配，先修源数据。
+
+`modern_not_modern_verb` 的具体例子：`うらこう【心恋ふ】` 是现代假名表记
+的古典动词，不是现代上一/下一/五段，所以不设 `both`；同音的 `浦港` 是
+名词，词性检查会排除。`あざへ` 的理论现代形是 `あざえる`（下一），但辞典
+没有这个词；`あざなう` 虽然与 `あざふ` 同源，意思也有差异，不是直接推导
+的现代形，所以只写古典 `st:あざう`，不要设 `both`。
+
 ### generate_bungo.py / apply_bungo_patch.py
 
 `generate_bungo.py` 把 master 转成 `bungo_st.txt`；`apply_bungo_patch.py`
@@ -158,9 +200,9 @@ python3 build_bungo_master.py --st-map st_modern.tsv
 `bungo_master.csv` 用 `st_policy` 决定 `st:` 的输出方式：
 
 - `st_targets`：canonical 目标（`both` 时放现代目标）。
-- `st_targets` 不管指向现代词还是文语词，都使用**现代假名表记**；`head` 可以是
-  历史假名连用形，但 `st:` 后面不要写 `あざふ` 这类历史假名。现代词典的
-  見出し通常按现代假名索引，`st:あざう` 比 `st:あざふ` 命中更多。
+- 纯假名 `st_targets` 使用**现代假名表记**；含汉字的混写目标以辞典实际
+  head 为准，假名部分可能是历史假名（如 `崇ふ`，不是 `崇う`）。`head` 可以是
+  历史假名连用形，但纯假名 `st:` 后面不要写 `あざふ` 这类历史假名。
 - `st_policy=modern` / `classical`：输出一行 `head/flags st:目标`。
 - `st_policy=both`：输出两行同 head/flags 的行，分别 `st:` 现代目标和
   `st_target_alt` 里的古典目标；`st_target_alt` 为空时取 `st_targets` 的第二项。

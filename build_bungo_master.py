@@ -63,12 +63,24 @@ CLASSICAL_ONLY_ZERO = {"言出"}
 MANUAL_MODERN_ZERO = {"消": "消える"}
 
 # 文語形から規則的に現代形を作れない語の補完（kana terminal -> modern）。
-MANUAL_MODERN_BY_KANA: dict[str, str] = {}
+MANUAL_MODERN_BY_KANA: dict[str, str] = {
+    # 在り得（ありう）の現代形。part の旧 V2 行を消しても st を保つ。
+    "ありう": "ありうる",
+}
 
 # 文語形の辞書形が規則的な modern_*_candidates に出ない語。
 # st: は「意味的な現代語」ではなく、辞典の見出しに合わせる。
 # あがまえる は日国大の他ハ下一で、〓あがまふ〔他ハ下二〕。
 MANUAL_BOTH_BY_KANA = {"あがまふ": ("あがまう", "あがまえる")}
+
+# V2 が現代形 崇う を作ったが、五部辞典に 崇う は無く、古典形 崇ふ だけが
+# 見出しにある。st_modern.tsv の 崇う→崇ふ に合わせて policy も古典へ寄せる。
+# あざふ も同様で、理論上の現代形 あざえる は辞典に無い。同源の あざなう は
+# 直接の下一段形ではないので st: にしない。
+ST_POLICY_OVERRIDES = {
+    ("崇へ", "WD"): "classical",
+    ("あざへ", "WD"): "classical",
+}
 
 # table-less / V2 監査で個別に確定した行。
 MANUAL_ROWS = [
@@ -111,10 +123,43 @@ MANUAL_ROWS = [
         "source": "v2_audit:7331",
         "note": "溢る ラ下二段; modern + classical st",
     },
+    {
+        "head": "あらけ",
+        "reading": "あらけ",
+        "lemma": "あらける",
+        "pos": "動詞",
+        "conjugation": "下二",
+        "st_targets": "あらける",
+        "st_policy": "both",
+        "st_target_alt": "あらく",
+        "flags": "WD",
+        "source": "旺文社:あらく",
+        "note": "散く カ下二段; modern + classical st",
+        "replace": True,
+    },
+    {
+        "head": "あらくれ",
+        "reading": "あらくれ",
+        "lemma": "あらくれる",
+        "pos": "動詞",
+        "conjugation": "下二",
+        "st_targets": "あらくれる",
+        "st_policy": "both",
+        "st_target_alt": "あらくる",
+        "flags": "WD",
+        "source": "v2_audit:9394",
+        "note": "荒くる ラ下二段; modern + classical st",
+    },
 ]
 
 # V2 終止形 -> 実際の連用形（規則的な _TO_I/_TO_E で届かないもの）。
-V2_RENYOU_OVERRIDES = {"あがまう": "あがまへ", "あきさぶ": "あきさび"}
+V2_RENYOU_OVERRIDES = {
+    "あがまう": "あがまへ",
+    "あきさぶ": "あきさび",
+    # 大辞林の「うりょう」は雨量にもリンクするが、大修館の
+    # うれ・ふ【憂ふ・愁う】上二/下二が本来の古典形。上二だけを補う。
+    "うりょう": "うれひ",
+}
 
 # 終止形末字 -> 上二段/下二段の連用形末字（V2 の review 去重用）
 _TO_I = dict(zip("うくぐすずつづぬふぶむゆる", "いきぎしじちぢにひびみいり"))
@@ -391,7 +436,7 @@ def build_rows(mdict_path: Path, normal: set[str], morph: dict[str, list[str]],
                     mod_j = choose_modern_target(hk.modern_verb_candidates(kana_term, conj),
                                                  normal, morph, kana_term)
                     manual = MANUAL_MODERN_BY_KANA.get(kana_term)
-                    if manual and manual in normal:
+                    if manual:
                         mod_j = manual
                     lemma = mod_k or mod_j or kanji_term
                     policy = "modern" if (mod_k or mod_j) else "classical"
@@ -566,6 +611,11 @@ def modernize_h_row_st(rows: list[dict[str, str]]) -> int:
         current = row.get("st_targets", "")
         if not current.endswith("ふ"):
             continue
+        # 漢字を含む head は「悔ふ」「捫ふ」のように、そのままが実際の
+        # 見出し。機械的に -う へ変えると存在しない「捫う」を作るので、
+        # 純仮名の H 行だけを現代仮名へ寄せる。
+        if re.search(r"[一-龯]", current):
+            continue
         target = head[:-1] + "う"
         if current != target:
             updated += 1
@@ -607,6 +657,81 @@ def apply_st_map(rows: list[dict[str, str]], path: Path) -> int:
             row["lemma"] = mapping.get(old_target, old_target)
             updated += 1
     return updated
+
+
+def apply_both_map(rows: list[dict[str, str]], path: Path) -> int:
+    """把 audit_nidan_both.py 确认的双 st 目标应用到 master 行。"""
+    if not path.exists():
+        return 0
+
+    mapping: dict[tuple[str, str], tuple[str, str]] = {}
+    with path.open(encoding="utf-8", newline="") as fh:
+        for item in csv.DictReader(fh, delimiter="\t"):
+            head = (item.get("head") or "").strip()
+            flags = (item.get("flags") or "").strip()
+            modern = (item.get("st_targets") or "").strip()
+            classical = (item.get("st_target_alt") or "").strip()
+            if head and flags and modern and classical:
+                mapping[(head, flags)] = (modern, classical)
+
+    updated = 0
+    for row in rows:
+        key = (row.get("head", ""), row.get("flags", ""))
+        pair = mapping.get(key)
+        if not pair:
+            continue
+        modern, classical = pair
+        if row.get("st_targets") != modern or classical == modern:
+            continue
+        row["st_policy"] = "both"
+        row["st_target_alt"] = classical
+        updated += 1
+    return updated
+
+
+def load_nidan_manual(path: Path, rows: list[dict[str, str]],
+                      existing: set[tuple[str, str]]) -> Counter[str]:
+    """读取人工复核 nidan_manual.tsv，补入确认过的二段/零 okurigana 行。
+
+    文件列:
+        renyou  flags  conjugation  st_targets  source  note
+    `renyou` 已经是历史假名连用形；W0 时直接写词形。st_targets 只写
+    辞典实际 head，不从释义里的现代同义词推。
+    """
+    counts: Counter[str] = Counter()
+    if not path.exists():
+        return counts
+    with path.open(encoding="utf-8", newline="") as fh:
+        for item in csv.DictReader(fh, delimiter="\t"):
+            head = (item.get("renyou") or "").strip()
+            flags = (item.get("flags") or "").strip()
+            if not head or flags not in ("WC", "WD", "WE", "W0"):
+                counts["invalid"] += 1
+                continue
+            key = (head, flags)
+            if key in existing:
+                counts["duplicate"] += 1
+                continue
+            conjugation = (item.get("conjugation") or "").strip()
+            target = (item.get("st_targets") or "").strip() or head
+            source = (item.get("source") or "").strip()
+            note = (item.get("note") or "").strip()
+            rows.append({
+                "head": head,
+                "reading": head if not re.search(r"[一-龯]", head) else "",
+                "lemma": target,
+                "pos": "動詞",
+                "conjugation": conjugation,
+                "st_targets": target,
+                "st_policy": "classical",
+                "st_target_alt": "",
+                "flags": flags,
+                "source": source or "nidan_manual",
+                "note": note,
+            })
+            existing.add(key)
+            counts[flags] += 1
+    return counts
 
 
 def augment_from_part(part_path: Path, rows: list[dict[str, str]],
@@ -728,6 +853,10 @@ def main() -> int:
                     help="lookup_v2.py 的七部辞典判定结果；auto=1 条目自动迁移")
     ap.add_argument("--st-map", default="st_modern.tsv",
                     help="modernize_st.py 生成的 st: 现代假名映射")
+    ap.add_argument("--both-map", default="nidan_both.tsv",
+                    help="audit_nidan_both.py 确认的二段动词双 st 目标")
+    ap.add_argument("--nidan-manual", default="nidan_manual.tsv",
+                    help="人工复核确认的二段/零 okurigana 行")
     args = ap.parse_args()
 
     part_path = Path(args.part)
@@ -738,9 +867,18 @@ def main() -> int:
     existing = {(r["head"], r["flags"]) for r in rows}
     for row in MANUAL_ROWS:
         key = (row["head"], row["flags"])
-        if key not in existing:
-            rows.append(dict(row))
-            existing.add(key)
+        data = {k: v for k, v in row.items() if k != "replace"}
+        if key in existing:
+            if row.get("replace"):
+                for current in rows:
+                    if (current["head"], current["flags"]) == key:
+                        current.update(data)
+                        break
+            continue
+        rows.append(data)
+        existing.add(key)
+
+    nidan_counts = load_nidan_manual(Path(args.nidan_manual), rows, existing)
 
     # 这份覆盖集合不含 V2 auto，用来固定 lookup_v2.py 的输入规模；
     # 否则 builder 先跑一遍后，review 缩小，lookup 会只看到剩余手工条目。
@@ -757,6 +895,11 @@ def main() -> int:
 
     st_updated = modernize_h_row_st(rows)
     st_mapped = apply_st_map(rows, Path(args.st_map))
+    both_applied = apply_both_map(rows, Path(args.both_map))
+    for row in rows:
+        policy = ST_POLICY_OVERRIDES.get((row["head"], row["flags"]))
+        if policy:
+            row["st_policy"] = policy
     covered = build_covered(rows)
     collect_review_from_v2(Path(args.v2_audit), review, covered,
                            Path(args.v2_dictionary))
@@ -799,8 +942,11 @@ def main() -> int:
     print(f"[info] master: {out} ({len(rows)} 行) {dict(sorted(counts.items()))}")
     print(f"[info] v2 auto: {len(v2_rows)} 行"
           + (f", skipped={dict(v2_skipped)}" if v2_skipped else ""))
+    print(f"[info] nidan manual: {sum(nidan_counts.values())} 行"
+          + (f", {dict(nidan_counts)}" if nidan_counts else ""))
     print(f"[info] ハ行 st normalized: {st_updated} 行")
     print(f"[info] st map applied: {st_mapped} 行")
+    print(f"[info] both map applied: {both_applied} 行")
     print(f"[info] review: {rev} ({len(review)} 行)")
     print(f"[info] v2 baseline: {baseline} ({len(baseline_review)} 行)")
     return 0
