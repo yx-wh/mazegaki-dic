@@ -148,6 +148,9 @@ python3 check_bungo_coverage.py \
   文语品词）；`use_classical` 才按 `suggested_st` 回退目标；`check_crossref`
   是确认同一 lexeme 后才设 `both`。`build/nidan_both_review.tsv` 的
   `terminal_docs` / `modern_docs` 只是词头命中，不是同词保证，仍要看正文。
+  同一个词若有汉字 head 和纯假名 head，`both` 的 `st_target_alt` 必须分别
+  保持对应书写：`仕へ/WD` 用 `st:仕ふ` + `st:仕える`，`つかへ/WD` 用
+  `st:つかう` + `st:つかえる`；不要给汉字 head 写纯假名 alt。
 
 ## 文语旗标注意
 

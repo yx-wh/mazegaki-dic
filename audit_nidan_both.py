@@ -24,6 +24,32 @@ from pathlib import Path
 
 import lookup_v2 as lv
 
+KANJI_RE = re.compile(r"[一-龯々]")
+# 連用形末字 -> 対応する文語終止形末字。both の alt を head と同じ
+# 漢字表記に揃えるためだけに使う。
+TERMINAL_LAST = {
+    "へ": "ふ", "ひ": "ふ", "ゑ": "う", "ゐ": "う",
+    "え": "ゆ", "い": "ゆ",
+    "け": "く", "げ": "ぐ", "せ": "す", "ぜ": "ず",
+    "て": "つ", "で": "づ", "ね": "ぬ", "べ": "ぶ",
+    "め": "む", "れ": "る",
+    "き": "く", "ぎ": "ぐ", "し": "す", "じ": "ず",
+    "ち": "つ", "ぢ": "づ", "に": "ぬ", "び": "ぶ",
+    "み": "む", "り": "る",
+}
+
+
+def script_matched_classical(head: str, target: str) -> str:
+    """漢字 head の both alt を漢字表記へ寄せる。
+
+    例: 仕へ + つかう -> 仕ふ、仕上げ + しあぐ -> 仕上ぐ。
+    純仮名 head や、対応する終止形末字が分からない語はそのまま。
+    """
+    if not KANJI_RE.search(head) or not target or KANJI_RE.search(target):
+        return target
+    last = TERMINAL_LAST.get(head[-1:], "")
+    return head[:-1] + last if last else target
+
 
 def terminal_from_source(row: dict[str, str], report: dict[str, dict[str, str]]) -> str:
     source = row.get("source", "")
@@ -163,12 +189,14 @@ def main() -> int:
                 status = "no_crossref"
                 action = "check_crossref"
             else:
-                classical_st = st_map.get(terminal)
-                if not classical_st and terminal[-1:] in "ふひへ":
+                mapped = st_map.get(terminal)
+                classical_st = script_matched_classical(
+                    row["head"], mapped or terminal
+                )
+                if not mapped and terminal[-1:] in "ふひへ":
                     status = "needs_modernization"
                     action = "run_modernize_st"
-                elif not classical_st:
-                    classical_st = terminal
+                elif not mapped:
                     status = "confirmed"
                     action = "keep_single"
                 else:
